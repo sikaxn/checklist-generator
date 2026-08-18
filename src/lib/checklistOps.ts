@@ -17,9 +17,14 @@ import type {
 } from "../types";
 import { DEFAULT_HEADER_SETTINGS, DEFAULT_LOGO_TOKEN } from "../types";
 
+export function isDefaultLogoToken(src: string): boolean {
+  return src.trim() === DEFAULT_LOGO_TOKEN;
+}
+
 export function resolveAssetSource(src: string, logoSrc = DEFAULT_LOGO_TOKEN): string {
-  const source = src === DEFAULT_LOGO_TOKEN ? logoSrc : src;
-  return source === DEFAULT_LOGO_TOKEN ? logoDataUri : source;
+  const cleanLogoSrc = logoSrc.trim();
+  const source = isDefaultLogoToken(src) ? cleanLogoSrc || DEFAULT_LOGO_TOKEN : src;
+  return isDefaultLogoToken(source) ? logoDataUri : source;
 }
 
 export function cloneChecklist(checklist: ChecklistDocument): ChecklistDocument {
@@ -200,7 +205,7 @@ export function getBlockDisplayText(block: ChecklistBlock): string {
     case "container":
       return `${block.className || "Container"} (${block.blocks.length})`;
     case "raw":
-      return block.html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim() || "Raw HTML";
+      return block.html.replace(/<[^>]*>/g, " ").replace(/\s+/g, " ").trim() || "Imported layout";
     case "image":
       return block.alt || "Image";
   }
@@ -217,7 +222,7 @@ export function getBlockKindLabel(kind: ChecklistBlockKind): string {
     case "container":
       return "Highlight Box";
     case "raw":
-      return "Raw HTML";
+      return "Imported layout";
     case "image":
       return "Image";
   }

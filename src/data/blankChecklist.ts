@@ -133,7 +133,7 @@ export function createItemBlock(label = "Item", action = "Action"): ChecklistBlo
   };
 }
 
-export function createRawBlock(html = "<div>Raw HTML</div>"): ChecklistBlock {
+export function createRawBlock(html = "<div>Imported layout</div>"): ChecklistBlock {
   return {
     id: createId("block"),
     kind: "raw",

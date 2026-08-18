@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import type { MouseEvent, ReactNode } from "react";
 import {
   FileCode2,
   FileJson,
@@ -12,6 +12,7 @@ import {
 } from "lucide-react";
 import { ChecklistPreview, PrintableChecklist } from "./components/ChecklistPreview";
 import { EditorPanel } from "./components/EditorPanel";
+import { SmallScreenDeviceModal } from "./components/SmallScreenDeviceModal";
 import { createBlankChecklist } from "./data/blankChecklist";
 import templatesJson from "./generated/templates.json";
 import {
@@ -24,10 +25,16 @@ import {
   slugifyFilename,
   summarizeTemplate,
 } from "./lib/checklistOps";
-import type { ChecklistDocument, ChecklistSelection } from "./types";
+import type { ChecklistBlock, ChecklistDocument, ChecklistSelection } from "./types";
 
 const STORAGE_KEY = "checklist-generator:draft:v1";
 const importedTemplates = (templatesJson as ChecklistDocument[]).map(normalizeChecklist);
+
+interface BlockContextMenuState {
+  x: number;
+  y: number;
+  selection: ChecklistSelection;
+}
 
 function getInitialSelection(checklist: ChecklistDocument): ChecklistSelection {
   const page = checklist.pages[0];
@@ -60,6 +67,46 @@ function getStartingChecklist(): ChecklistDocument {
   }
 
   return importedTemplates[0] ? cloneChecklist(importedTemplates[0]) : normalizeChecklist(createBlankChecklist());
+}
+
+function createBlockId(): string {
+  return `block-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+}
+
+function cloneBlockWithNewIds(block: ChecklistBlock): ChecklistBlock {
+  const copy = structuredClone(block);
+  const applyNewIds = (candidate: ChecklistBlock) => {
+    candidate.id = createBlockId();
+
+    if (candidate.kind === "container") {
+      candidate.blocks.forEach(applyNewIds);
+    }
+  };
+
+  applyNewIds(copy);
+  return copy;
+}
+
+function findBlockContext(checklist: ChecklistDocument, selection: ChecklistSelection) {
+  const page = checklist.pages.find((candidate) => candidate.id === selection.pageId);
+
+  if (!page) {
+    return null;
+  }
+
+  const column = page.columns.find((candidate) => candidate.id === selection.columnId);
+
+  if (!column || !selection.blockId) {
+    return null;
+  }
+
+  const blockIndex = column.blocks.findIndex((candidate) => candidate.id === selection.blockId);
+
+  if (blockIndex < 0) {
+    return null;
+  }
+
+  return { page, column, block: column.blocks[blockIndex], blockIndex };
 }
 
 function Button(props: {
@@ -98,14 +145,14 @@ function AboutDialog(props: {
         <div className="about-dialog-body">
           <p>
             Checklist Generator turns structured checklist data into printable aviation checklist pages with live preview,
-            JSON import/export, standalone HTML export, and browser Print / Save as PDF output.
+            data file import/export, standalone web page export, and browser Print / Save as PDF output.
           </p>
           <p>
             Template data is imported from the open source{" "}
             <a href="https://github.com/dpwiese/checklists" target="_blank" rel="noreferrer">
               dpwiese/checklists
             </a>{" "}
-            repository. Thanks to that project for the checklist templates and print-oriented HTML/CSS layout approach.
+            repository. Thanks to that project for the checklist templates and print-oriented layout approach.
           </p>
           <p>
             Imported templates available in this build: <strong>{props.templateCount}</strong>.
@@ -125,8 +172,10 @@ export default function App() {
   const [selection, setSelection] = useState<ChecklistSelection>(() => getInitialSelection(initialChecklist));
   const [status, setStatus] = useState("Ready");
   const [showAbout, setShowAbout] = useState(false);
+  const [contextMenu, setContextMenu] = useState<BlockContextMenuState | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const templateSummaries = useMemo(() => importedTemplates.map(summarizeTemplate), []);
+  const contextBlock = contextMenu ? findBlockContext(checklist, contextMenu.selection) : null;
 
   useEffect(() => {
     const page = checklist.pages.find((candidate) => candidate.id === selection.pageId) ?? checklist.pages[0];
@@ -146,6 +195,29 @@ export default function App() {
       setStatus("Autosave unavailable");
     }
   }, [checklist]);
+
+  useEffect(() => {
+    if (!contextMenu) {
+      return;
+    }
+
+    const closeMenu = () => setContextMenu(null);
+    const closeMenuOnEscape = (event: KeyboardEvent) => {
+      if (event.key === "Escape") {
+        closeMenu();
+      }
+    };
+
+    window.addEventListener("click", closeMenu);
+    window.addEventListener("resize", closeMenu);
+    window.addEventListener("keydown", closeMenuOnEscape);
+
+    return () => {
+      window.removeEventListener("click", closeMenu);
+      window.removeEventListener("resize", closeMenu);
+      window.removeEventListener("keydown", closeMenuOnEscape);
+    };
+  }, [contextMenu]);
 
   function updateChecklist(mutate: (draft: ChecklistDocument) => void) {
     setChecklist((current) => {
@@ -223,6 +295,185 @@ export default function App() {
     window.print();
   }
 
+  function openBlockMenu(event: MouseEvent, nextSelection: ChecklistSelection) {
+    const menuWidth = 220;
+    const menuHeight = 260;
+    const x = Math.max(8, Math.min(event.clientX, window.innerWidth - menuWidth));
+    const y = Math.max(8, Math.min(event.clientY, window.innerHeight - menuHeight));
+
+    setContextMenu({ x, y, selection: nextSelection });
+  }
+
+  function moveBlockByDrag(source: ChecklistSelection, target: ChecklistSelection) {
+    if (!source.blockId) {
+      return;
+    }
+
+    let nextSelection: ChecklistSelection | null = null;
+
+    setChecklist((current) => {
+      const draft = cloneChecklist(current);
+      const sourcePage = draft.pages.find((page) => page.id === source.pageId);
+      const targetPage = draft.pages.find((page) => page.id === target.pageId);
+
+      if (!sourcePage || !targetPage) {
+        return current;
+      }
+
+      const sourceColumn = sourcePage.columns.find((column) => column.id === source.columnId);
+      const targetColumn = targetPage.columns.find((column) => column.id === target.columnId);
+
+      if (!sourceColumn || !targetColumn) {
+        return current;
+      }
+
+      const sourceIndex = sourceColumn.blocks.findIndex((block) => block.id === source.blockId);
+
+      if (sourceIndex < 0 || source.blockId === target.blockId) {
+        return current;
+      }
+
+      const [movedBlock] = sourceColumn.blocks.splice(sourceIndex, 1);
+      let targetIndex = target.blockId
+        ? targetColumn.blocks.findIndex((block) => block.id === target.blockId)
+        : targetColumn.blocks.length;
+
+      if (targetIndex < 0) {
+        targetIndex = targetColumn.blocks.length;
+      }
+
+      if (sourceColumn === targetColumn && sourceIndex < targetIndex) {
+        targetIndex -= 1;
+      }
+
+      targetColumn.blocks.splice(targetIndex, 0, movedBlock);
+      nextSelection = { pageId: target.pageId, columnId: target.columnId, blockId: movedBlock.id };
+      return draft;
+    });
+
+    if (nextSelection) {
+      setSelection(nextSelection);
+      setStatus("Moved block");
+    }
+  }
+
+  function duplicateContextBlock() {
+    if (!contextMenu) {
+      return;
+    }
+
+    let nextSelection: ChecklistSelection | null = null;
+
+    setChecklist((current) => {
+      const draft = cloneChecklist(current);
+      const context = findBlockContext(draft, contextMenu.selection);
+
+      if (!context) {
+        return current;
+      }
+
+      const copy = cloneBlockWithNewIds(context.block);
+      context.column.blocks.splice(context.blockIndex + 1, 0, copy);
+      nextSelection = { ...contextMenu.selection, blockId: copy.id };
+      return draft;
+    });
+
+    if (nextSelection) {
+      setSelection(nextSelection);
+      setStatus("Duplicated block");
+    }
+
+    setContextMenu(null);
+  }
+
+  function moveContextBlock(direction: -1 | 1) {
+    if (!contextMenu) {
+      return;
+    }
+
+    let nextSelection: ChecklistSelection | null = null;
+
+    setChecklist((current) => {
+      const draft = cloneChecklist(current);
+      const context = findBlockContext(draft, contextMenu.selection);
+      const targetIndex = context ? context.blockIndex + direction : -1;
+
+      if (!context || targetIndex < 0 || targetIndex >= context.column.blocks.length) {
+        return current;
+      }
+
+      const [movedBlock] = context.column.blocks.splice(context.blockIndex, 1);
+      context.column.blocks.splice(targetIndex, 0, movedBlock);
+      nextSelection = { ...contextMenu.selection, blockId: movedBlock.id };
+      return draft;
+    });
+
+    if (nextSelection) {
+      setSelection(nextSelection);
+      setStatus(direction < 0 ? "Moved block up" : "Moved block down");
+    }
+
+    setContextMenu(null);
+  }
+
+  function toggleContextBlockVisibility() {
+    if (!contextMenu) {
+      return;
+    }
+
+    let hidden = false;
+
+    setChecklist((current) => {
+      const draft = cloneChecklist(current);
+      const context = findBlockContext(draft, contextMenu.selection);
+
+      if (!context) {
+        return current;
+      }
+
+      context.block.hidden = !context.block.hidden || undefined;
+      hidden = Boolean(context.block.hidden);
+      return draft;
+    });
+
+    setSelection(contextMenu.selection);
+    setStatus(hidden ? "Hid block" : "Showed block");
+    setContextMenu(null);
+  }
+
+  function deleteContextBlock() {
+    if (!contextMenu) {
+      return;
+    }
+
+    let fallbackSelection: ChecklistSelection | null = null;
+
+    setChecklist((current) => {
+      const draft = cloneChecklist(current);
+      const context = findBlockContext(draft, contextMenu.selection);
+
+      if (!context) {
+        return current;
+      }
+
+      context.column.blocks.splice(context.blockIndex, 1);
+      const fallbackBlock = context.column.blocks[context.blockIndex] ?? context.column.blocks[context.blockIndex - 1] ?? null;
+      fallbackSelection = {
+        pageId: contextMenu.selection.pageId,
+        columnId: contextMenu.selection.columnId,
+        blockId: fallbackBlock?.id ?? null,
+      };
+      return draft;
+    });
+
+    if (fallbackSelection) {
+      setSelection(fallbackSelection);
+    }
+
+    setStatus("Deleted block");
+    setContextMenu(null);
+  }
+
   return (
     <>
       <div className="app-shell">
@@ -250,14 +501,14 @@ export default function App() {
             <Button label="New blank checklist" icon={<FilePlus2 size={17} aria-hidden="true" />} onClick={handleNewChecklist}>
               New
             </Button>
-            <Button label="Import JSON" icon={<Upload size={17} aria-hidden="true" />} onClick={() => fileInputRef.current?.click()}>
+            <Button label="Import data file" icon={<Upload size={17} aria-hidden="true" />} onClick={() => fileInputRef.current?.click()}>
               Import
             </Button>
-            <Button label="Export JSON" icon={<FileJson size={17} aria-hidden="true" />} onClick={exportJson}>
-              JSON
+            <Button label="Export data file" icon={<FileJson size={17} aria-hidden="true" />} onClick={exportJson}>
+              Data
             </Button>
-            <Button label="Export HTML" icon={<FileCode2 size={17} aria-hidden="true" />} onClick={exportHtml}>
-              HTML
+            <Button label="Export web page" icon={<FileCode2 size={17} aria-hidden="true" />} onClick={exportHtml}>
+              Web Page
             </Button>
             <Button label="Print or save PDF" icon={<Printer size={17} aria-hidden="true" />} onClick={printChecklist}>
               Print
@@ -304,11 +555,63 @@ export default function App() {
                 <span>{checklist.pages.length} page(s)</span>
               </div>
             </div>
-            <ChecklistPreview checklist={checklist} selection={selection} onSelect={setSelection} />
+            <ChecklistPreview
+              checklist={checklist}
+              selection={selection}
+              onSelect={setSelection}
+              onMoveBlock={moveBlockByDrag}
+              onBlockContextMenu={openBlockMenu}
+            />
           </main>
         </div>
 
         {showAbout ? <AboutDialog templateCount={templateSummaries.length} onClose={() => setShowAbout(false)} /> : null}
+        {contextMenu && contextBlock ? (
+          <div
+            className="context-menu"
+            style={{ left: contextMenu.x, top: contextMenu.y }}
+            role="menu"
+            aria-label="Checklist block actions"
+            onClick={(event) => event.stopPropagation()}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                setSelection(contextMenu.selection);
+                setContextMenu(null);
+              }}
+            >
+              Edit
+            </button>
+            <button type="button" role="menuitem" onClick={duplicateContextBlock}>
+              Duplicate
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={contextBlock.blockIndex <= 0}
+              onClick={() => moveContextBlock(-1)}
+            >
+              Move Up
+            </button>
+            <button
+              type="button"
+              role="menuitem"
+              disabled={contextBlock.blockIndex >= contextBlock.column.blocks.length - 1}
+              onClick={() => moveContextBlock(1)}
+            >
+              Move Down
+            </button>
+            <button type="button" role="menuitem" onClick={toggleContextBlockVisibility}>
+              {contextBlock.block.hidden ? "Show" : "Hide"}
+            </button>
+            <button type="button" role="menuitem" className="context-menu-danger" onClick={deleteContextBlock}>
+              Delete
+            </button>
+          </div>
+        ) : null}
+        <SmallScreenDeviceModal />
       </div>
 
       <div className="print-only">

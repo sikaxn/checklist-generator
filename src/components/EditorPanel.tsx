@@ -3,8 +3,8 @@ import {
   ArrowUp,
   CalendarDays,
   CopyPlus,
-  FileCode2,
   FileText,
+  GripVertical,
   Image,
   ListChecks,
   Plus,
@@ -19,7 +19,9 @@ import {
   getBlockDisplayText,
   getBlockKindLabel,
   getPageColumnCount,
+  isDefaultLogoToken,
   readImageFileAsDataUrl,
+  resolveAssetSource,
 } from "../lib/checklistOps";
 import {
   DEFAULT_HEADER_SETTINGS,
@@ -48,6 +50,11 @@ interface FieldProps {
   children: ReactNode;
 }
 
+interface ClassOption {
+  label: string;
+  value: string;
+}
+
 const tabs: Array<{ key: EditorTab; label: string }> = [
   { key: "document", label: "Document" },
   { key: "pages", label: "Pages" },
@@ -60,7 +67,6 @@ const addBlockActions: Array<{ kind: ChecklistBlockKind; label: string; icon: Re
   { kind: "item", label: "Item", icon: <ListChecks size={16} aria-hidden="true" /> },
   { kind: "text", label: "Note", icon: <FileText size={16} aria-hidden="true" /> },
   { kind: "container", label: "Box", icon: <CopyPlus size={16} aria-hidden="true" /> },
-  { kind: "raw", label: "HTML", icon: <FileCode2 size={16} aria-hidden="true" /> },
   { kind: "image", label: "Image", icon: <Image size={16} aria-hidden="true" /> },
 ];
 
@@ -86,6 +92,40 @@ const headingTextOptions = [
 
 const headingFillClasses = headingFillOptions.map((option) => option.className).filter(Boolean);
 const headingTextClasses = headingTextOptions.map((option) => option.className).filter(Boolean);
+
+const itemRowClassOptions: ClassOption[] = [
+  { label: "Default row", value: "item-row" },
+  { label: "Top margin", value: "item-row item-top-margin" },
+  { label: "Highlighted", value: "item-row highlight-only" },
+  { label: "Highlighted + top margin", value: "item-row highlight-only item-top-margin" },
+  { label: "Bold row", value: "item-row bold-row" },
+  { label: "Blue text", value: "item-row blue-text" },
+  { label: "Red text", value: "item-row red-text" },
+];
+
+const itemLabelClassOptions: ClassOption[] = [
+  { label: "Default left", value: "item-column item-column-left" },
+  { label: "Indented", value: "item-column item-column-left item-indent" },
+  { label: "Small indent", value: "item-column item-column-left item-indent-small" },
+  { label: "Large indent", value: "item-column item-column-left item-indent-large" },
+  { label: "Safety red", value: "item-column item-column-left safety" },
+  { label: "Left periods", value: "item-column item-column-left periods" },
+  { label: "Red highlight", value: "item-column item-column-left highlight-red" },
+];
+
+const itemActionClassOptions: ClassOption[] = [
+  { label: "Default right", value: "item-column item-column-right" },
+  { label: "Green text", value: "item-column item-column-right green-text" },
+  { label: "Red text", value: "item-column item-column-right red-text" },
+  { label: "Safety red", value: "item-column item-column-right safety" },
+];
+
+const imageSizeOptions: ClassOption[] = [
+  { label: "Full width", value: "100%" },
+  { label: "Three quarters", value: "75%" },
+  { label: "Half width", value: "50%" },
+  { label: "Small", value: "25%" },
+];
 
 function Field({ label, children }: FieldProps) {
   return (
@@ -126,6 +166,35 @@ function TextArea(props: {
       placeholder={props.placeholder}
       onChange={(event) => props.onChange(event.target.value)}
     />
+  );
+}
+
+function PresetSelect(props: {
+  value: string;
+  options: ClassOption[];
+  onChange: (value: string) => void;
+  unknownLabel?: string;
+}) {
+  const hasOption = props.options.some((option) => option.value === props.value);
+  const selectValue = hasOption ? props.value : "__custom__";
+
+  return (
+    <select
+      className="input"
+      value={selectValue}
+      onChange={(event) => {
+        if (event.target.value !== "__custom__") {
+          props.onChange(event.target.value);
+        }
+      }}
+    >
+      {!hasOption ? <option value="__custom__">{props.unknownLabel ?? "Imported style"}</option> : null}
+      {props.options.map((option) => (
+        <option key={option.value} value={option.value}>
+          {option.label}
+        </option>
+      ))}
+    </select>
   );
 }
 
@@ -239,6 +308,16 @@ function formatToday(): string {
 
 function classNames(value: string): string[] {
   return value.split(/\s+/).map((className) => className.trim()).filter(Boolean);
+}
+
+function appendClass(value: string, className: string): string {
+  const next = classNames(value);
+
+  if (!next.includes(className)) {
+    next.push(className);
+  }
+
+  return next.join(" ");
 }
 
 function replaceClassGroup(className: string, group: string[], nextClassName: string): string {
@@ -421,6 +500,41 @@ export function EditorPanel({
     });
   }
 
+  function reorderBlock(sourceBlockId: string, targetBlockId: string | null) {
+    if (!sourceBlockId || sourceBlockId === targetBlockId) {
+      return;
+    }
+
+    const sourceIndex = selectedColumn.blocks.findIndex((block) => block.id === sourceBlockId);
+    const targetIndex = targetBlockId
+      ? selectedColumn.blocks.findIndex((block) => block.id === targetBlockId)
+      : selectedColumn.blocks.length;
+
+    if (sourceIndex < 0 || targetIndex < 0) {
+      return;
+    }
+
+    updateChecklist((draft) => {
+      const { pageIndex, columnIndex } = findSelectedIndexes(draft, selection);
+      const blocks = draft.pages[pageIndex].columns[columnIndex].blocks;
+      const currentSourceIndex = blocks.findIndex((block) => block.id === sourceBlockId);
+      let currentTargetIndex = targetBlockId ? blocks.findIndex((block) => block.id === targetBlockId) : blocks.length;
+
+      if (currentSourceIndex < 0 || currentTargetIndex < 0) {
+        return;
+      }
+
+      const [movedBlock] = blocks.splice(currentSourceIndex, 1);
+
+      if (currentSourceIndex < currentTargetIndex) {
+        currentTargetIndex -= 1;
+      }
+
+      blocks.splice(currentTargetIndex, 0, movedBlock);
+    });
+    onSelectionChange({ pageId: selectedPage.id, columnId: selectedColumn.id, blockId: sourceBlockId });
+  }
+
   return (
     <aside ref={panelRef} className="editor-panel">
       <div className="editor-tabs" role="tablist" aria-label="Editor sections">
@@ -470,6 +584,7 @@ export function EditorPanel({
             selectedColumn={selectedColumn}
             selectedBlockId={selectedBlock?.id ?? null}
             addBlock={addBlock}
+            reorderBlock={reorderBlock}
             onSelectionChange={onSelectionChange}
           />
         ) : null}
@@ -539,16 +654,26 @@ function DocumentTab(props: {
           <TextInput value={props.checklist.disclaimer} onChange={(value) => props.updateDocumentTextField("disclaimer", value)} />
         </Field>
         <Field label="Logo Image">
-          <div className="field-with-button">
-            <input
-              className="input"
-              type="file"
-              accept="image/*"
-              onChange={(event) => void props.handleLogoUpload(event.target.files?.[0], event.currentTarget)}
+          <div className="logo-control">
+            <img
+              className="logo-preview"
+              src={resolveAssetSource(DEFAULT_LOGO_TOKEN, props.checklist.logoSrc)}
+              alt="Current checklist logo"
             />
-            <button type="button" className="secondary-button" onClick={() => props.updateLogoSource(DEFAULT_LOGO_TOKEN)}>
-              Generated
-            </button>
+            <div className="field-with-button">
+              <input
+                className="input"
+                type="file"
+                accept="image/*"
+                onChange={(event) => void props.handleLogoUpload(event.target.files?.[0], event.currentTarget)}
+              />
+              <button type="button" className="secondary-button" onClick={() => props.updateLogoSource(DEFAULT_LOGO_TOKEN)}>
+                Generated
+              </button>
+            </div>
+            <p className="field-note">
+              {isDefaultLogoToken(props.checklist.logoSrc) ? "Using generated checklist logo." : "Using uploaded logo."}
+            </p>
           </div>
         </Field>
       </div>
@@ -646,6 +771,7 @@ function BlocksTab(props: {
   selectedColumn: ChecklistPage["columns"][number];
   selectedBlockId: string | null;
   addBlock: (kind: ChecklistBlockKind) => void;
+  reorderBlock: (sourceBlockId: string, targetBlockId: string | null) => void;
   onSelectionChange: (selection: ChecklistSelection) => void;
 }) {
   return (
@@ -664,15 +790,45 @@ function BlocksTab(props: {
 
       <section className="editor-section editor-section-flat">
         <h2>Column Blocks</h2>
-        <div className="block-list">
+        <div
+          className="block-list"
+          onDragOver={(event) => {
+            event.preventDefault();
+            event.dataTransfer.dropEffect = "move";
+          }}
+          onDrop={(event) => {
+            const sourceBlockId = event.dataTransfer.getData("text/plain");
+
+            if (sourceBlockId) {
+              props.reorderBlock(sourceBlockId, null);
+            }
+          }}
+        >
           {props.selectedColumn.blocks.length === 0 ? <div className="empty-state">No blocks in this column.</div> : null}
           {props.selectedColumn.blocks.map((block) => (
             <button
               key={block.id}
               type="button"
+              draggable
               className={block.id === props.selectedBlockId ? "block-row block-row-active" : "block-row"}
+              onDragStart={(event) => {
+                event.dataTransfer.effectAllowed = "move";
+                event.dataTransfer.setData("text/plain", block.id);
+              }}
+              onDragOver={(event) => {
+                event.preventDefault();
+                event.dataTransfer.dropEffect = "move";
+              }}
+              onDrop={(event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                props.reorderBlock(event.dataTransfer.getData("text/plain"), block.id);
+              }}
               onClick={() => props.onSelectionChange({ pageId: props.selectedPage.id, columnId: props.selectedColumn.id, blockId: block.id })}
             >
+              <span className="drag-handle" aria-hidden="true">
+                <GripVertical size={15} />
+              </span>
               <span className={blockKindClass(block.kind)}>{getBlockKindLabel(block.kind)}</span>
               <span className="block-row-text">{getBlockDisplayText(block)}</span>
               {block.hidden ? <span className="block-row-hidden">Hidden</span> : null}
@@ -731,12 +887,6 @@ function BlockEditor(props: {
   updateBlock: (mutate: (block: ChecklistBlock) => void) => void;
 }) {
   const { block, updateBlock } = props;
-
-  function updateClassName(value: string) {
-    updateBlock((draft) => {
-      draft.className = value;
-    });
-  }
 
   async function uploadImage(file: File | undefined, input: HTMLInputElement) {
     if (!file) {
@@ -797,7 +947,7 @@ function BlockEditor(props: {
               }
             />
           </Field>
-          <Field label="Level">
+          <Field label="Heading Size">
             <select
               className="input"
               value={block.level}
@@ -809,9 +959,9 @@ function BlockEditor(props: {
                 })
               }
             >
-              <option value="h2">H2 Section</option>
-              <option value="h3">H3 Title</option>
-              <option value="h4">H4 Subtitle</option>
+              <option value="h2">Large section heading</option>
+              <option value="h3">Medium title</option>
+              <option value="h4">Small subtitle</option>
             </select>
           </Field>
         </>
@@ -871,9 +1021,23 @@ function BlockEditor(props: {
               }
             />
           </Field>
-          <Field label="Item Class">
-            <TextInput
+          <Field label="Row Style">
+            <PresetSelect
+              value={block.className}
+              options={itemRowClassOptions}
+              onChange={(value) =>
+                updateBlock((draft) => {
+                  if (draft.kind === "item") {
+                    draft.className = value;
+                  }
+                })
+              }
+            />
+          </Field>
+          <Field label="Item Text Style">
+            <PresetSelect
               value={block.labelClassName}
+              options={itemLabelClassOptions}
               onChange={(value) =>
                 updateBlock((draft) => {
                   if (draft.kind === "item") {
@@ -883,9 +1047,10 @@ function BlockEditor(props: {
               }
             />
           </Field>
-          <Field label="Action Class">
-            <TextInput
+          <Field label="Action Text Style">
+            <PresetSelect
               value={block.actionClassName}
+              options={itemActionClassOptions}
               onChange={(value) =>
                 updateBlock((draft) => {
                   if (draft.kind === "item") {
@@ -908,19 +1073,24 @@ function BlockEditor(props: {
               onChange={(event) => void uploadImage(event.target.files?.[0], event.currentTarget)}
             />
           </Field>
-          <Field label="Source">
-            <TextInput
-              value={block.src}
-              onChange={(value) =>
-                updateBlock((draft) => {
-                  if (draft.kind === "image") {
-                    draft.src = value;
-                  }
-                })
-              }
-            />
-          </Field>
-          <Field label="Alt Text">
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() =>
+              updateBlock((draft) => {
+                if (draft.kind === "image") {
+                  draft.src = DEFAULT_LOGO_TOKEN;
+                  draft.className = appendClass(draft.className, "checklist-logo");
+                  draft.alt = "Checklist logo";
+                  draft.width = "100%";
+                }
+              })
+            }
+          >
+            Use Generated Logo
+          </button>
+          <p className="field-note">{isDefaultLogoToken(block.src) ? "Using generated checklist logo." : "Using uploaded picture."}</p>
+          <Field label="Image Description">
             <TextInput
               value={block.alt}
               onChange={(value) =>
@@ -932,9 +1102,11 @@ function BlockEditor(props: {
               }
             />
           </Field>
-          <Field label="Width">
-            <TextInput
+          <Field label="Image Size">
+            <PresetSelect
               value={block.width}
+              options={imageSizeOptions}
+              unknownLabel="Imported size"
               onChange={(value) =>
                 updateBlock((draft) => {
                   if (draft.kind === "image") {
@@ -948,19 +1120,7 @@ function BlockEditor(props: {
       ) : null}
 
       {block.kind === "raw" ? (
-        <Field label="HTML">
-          <TextArea
-            value={block.html}
-            rows={8}
-            onChange={(value) =>
-              updateBlock((draft) => {
-                if (draft.kind === "raw") {
-                  draft.html = value;
-                }
-              })
-            }
-          />
-        </Field>
+        <div className="nested-note">This imported table or custom layout is preserved in the preview and export.</div>
       ) : null}
 
       {block.kind === "container" ? (
@@ -977,10 +1137,6 @@ function BlockEditor(props: {
         }
       />
 
-      <Field label="Class">
-        <TextInput value={block.className} onChange={updateClassName} />
-      </Field>
     </div>
   );
 }
-
