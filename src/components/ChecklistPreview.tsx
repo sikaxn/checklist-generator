@@ -1,12 +1,12 @@
-import type { DragEvent, MouseEvent } from "react";
+import { useState, type DragEvent, type MouseEvent } from "react";
 import { getPageColumnCount, resolveAssetSource } from "../lib/checklistOps";
-import type { ChecklistBlock, ChecklistDocument, ChecklistSelection } from "../types";
+import type { ChecklistBlock, ChecklistDocument, ChecklistDropPosition, ChecklistDropTarget, ChecklistSelection } from "../types";
 
 interface ChecklistPreviewProps {
   checklist: ChecklistDocument;
   selection: ChecklistSelection;
   onSelect: (selection: ChecklistSelection) => void;
-  onMoveBlock?: (source: ChecklistSelection, target: ChecklistSelection) => void;
+  onMoveBlock?: (source: ChecklistSelection, target: ChecklistDropTarget) => void;
   onBlockContextMenu?: (event: MouseEvent, selection: ChecklistSelection) => void;
 }
 
@@ -27,6 +27,11 @@ function readDraggedSelection(event: DragEvent): ChecklistSelection | null {
   } catch {
     return null;
   }
+}
+
+function getVerticalDropPosition(event: DragEvent<Element>): ChecklistDropPosition {
+  const rect = event.currentTarget.getBoundingClientRect();
+  return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
 function blockText(block: ChecklistBlock): string {
@@ -53,7 +58,9 @@ function renderBlock(
   columnId: string,
   logoSrc: string,
   onSelect: (selection: ChecklistSelection) => void,
-  onMoveBlock?: (source: ChecklistSelection, target: ChecklistSelection) => void,
+  dragTarget: ChecklistDropTarget | null,
+  setDragTarget: (target: ChecklistDropTarget | null) => void,
+  onMoveBlock?: (source: ChecklistSelection, target: ChecklistDropTarget) => void,
   onBlockContextMenu?: (event: MouseEvent, selection: ChecklistSelection) => void,
   isNested = false,
 ) {
@@ -62,10 +69,19 @@ function renderBlock(
   }
 
   const selected = selection.pageId === pageId && selection.columnId === columnId && selection.blockId === block.id;
-  const className = `${block.className}${selected ? " preview-selected-block" : ""} preview-clickable-block`.trim();
+  const dropPosition =
+    dragTarget?.pageId === pageId && dragTarget.columnId === columnId && dragTarget.blockId === block.id
+      ? dragTarget.position
+      : null;
+  const className = [
+    block.className,
+    selected ? "preview-selected-block" : "",
+    "preview-clickable-block",
+    dropPosition ? `preview-drop-${dropPosition}` : "",
+  ].filter(Boolean).join(" ");
   const commonProps = {
     className,
-    title: blockText(block),
+    "aria-label": blockText(block),
     onClick: (event: MouseEvent) => {
       event.stopPropagation();
       onSelect({ pageId, columnId, blockId: block.id });
@@ -91,13 +107,16 @@ function renderBlock(
       event.dataTransfer.effectAllowed = "move";
       event.dataTransfer.setData(DRAG_DATA_TYPE, JSON.stringify({ pageId, columnId, blockId: block.id }));
     },
+    onDragEnd: () => setDragTarget(null),
     onDragOver: (event: DragEvent) => {
       if (!onMoveBlock || isNested) {
         return;
       }
 
       event.preventDefault();
+      event.stopPropagation();
       event.dataTransfer.dropEffect = "move";
+      setDragTarget({ pageId, columnId, blockId: block.id, position: getVerticalDropPosition(event) });
     },
     onDrop: (event: DragEvent) => {
       if (!onMoveBlock || isNested) {
@@ -112,7 +131,8 @@ function renderBlock(
 
       event.preventDefault();
       event.stopPropagation();
-      onMoveBlock(source, { pageId, columnId, blockId: block.id });
+      onMoveBlock(source, { pageId, columnId, blockId: block.id, position: getVerticalDropPosition(event) });
+      setDragTarget(null);
     },
   };
 
@@ -145,7 +165,7 @@ function renderBlock(
       return (
         <div key={block.id} {...commonProps}>
           {block.blocks.map((child) =>
-            renderBlock(child, selection, pageId, columnId, logoSrc, onSelect, onMoveBlock, onBlockContextMenu, true),
+            renderBlock(child, selection, pageId, columnId, logoSrc, onSelect, dragTarget, setDragTarget, onMoveBlock, onBlockContextMenu, true),
           )}
         </div>
       );
@@ -178,6 +198,8 @@ export function ChecklistPreview({
   onMoveBlock,
   onBlockContextMenu,
 }: ChecklistPreviewProps) {
+  const [dragTarget, setDragTarget] = useState<ChecklistDropTarget | null>(null);
+
   return (
     <div className="checklist-preview" aria-label="Checklist preview">
       {checklist.pages.map((page) => (
@@ -186,11 +208,20 @@ export function ChecklistPreview({
           <div className={`col-container col-count-${getPageColumnCount(page)}`}>
             {page.columns.slice(0, getPageColumnCount(page)).map((column) => {
               const selected = selection.pageId === page.id && selection.columnId === column.id && !selection.blockId;
+              const columnDropEnd =
+                dragTarget?.pageId === page.id &&
+                dragTarget.columnId === column.id &&
+                dragTarget.blockId === null &&
+                dragTarget.position === "after";
 
               return (
                 <div
                   key={column.id}
-                  className={`col${selected ? " preview-selected-block" : ""}`}
+                  className={[
+                    "col",
+                    selected ? "preview-selected-block" : "",
+                    columnDropEnd ? "preview-column-drop-end" : "",
+                  ].filter(Boolean).join(" ")}
                   onClick={() => onSelect({ pageId: page.id, columnId: column.id, blockId: null })}
                   onDragOver={(event) => {
                     if (!onMoveBlock) {
@@ -199,6 +230,7 @@ export function ChecklistPreview({
 
                     event.preventDefault();
                     event.dataTransfer.dropEffect = "move";
+                    setDragTarget({ pageId: page.id, columnId: column.id, blockId: null, position: "after" });
                   }}
                   onDrop={(event) => {
                     if (!onMoveBlock) {
@@ -212,7 +244,8 @@ export function ChecklistPreview({
                     }
 
                     event.preventDefault();
-                    onMoveBlock(source, { pageId: page.id, columnId: column.id, blockId: null });
+                    onMoveBlock(source, { pageId: page.id, columnId: column.id, blockId: null, position: "after" });
+                    setDragTarget(null);
                   }}
                   role="button"
                   tabIndex={0}
@@ -225,7 +258,18 @@ export function ChecklistPreview({
                   }}
                 >
                   {column.blocks.map((block) =>
-                    renderBlock(block, selection, page.id, column.id, checklist.logoSrc, onSelect, onMoveBlock, onBlockContextMenu),
+                    renderBlock(
+                      block,
+                      selection,
+                      page.id,
+                      column.id,
+                      checklist.logoSrc,
+                      onSelect,
+                      dragTarget,
+                      setDragTarget,
+                      onMoveBlock,
+                      onBlockContextMenu,
+                    ),
                   )}
                 </div>
               );

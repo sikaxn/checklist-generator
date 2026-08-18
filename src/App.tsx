@@ -25,7 +25,7 @@ import {
   slugifyFilename,
   summarizeTemplate,
 } from "./lib/checklistOps";
-import type { ChecklistBlock, ChecklistDocument, ChecklistSelection } from "./types";
+import type { ChecklistBlock, ChecklistDocument, ChecklistDropTarget, ChecklistSelection } from "./types";
 
 const STORAGE_KEY = "checklist-generator:draft:v1";
 const importedTemplates = (templatesJson as ChecklistDocument[]).map(normalizeChecklist);
@@ -304,7 +304,7 @@ export default function App() {
     setContextMenu({ x, y, selection: nextSelection });
   }
 
-  function moveBlockByDrag(source: ChecklistSelection, target: ChecklistSelection) {
+  function moveBlockByDrag(source: ChecklistSelection, target: ChecklistDropTarget) {
     if (!source.blockId) {
       return;
     }
@@ -333,14 +333,16 @@ export default function App() {
         return current;
       }
 
-      const [movedBlock] = sourceColumn.blocks.splice(sourceIndex, 1);
-      let targetIndex = target.blockId
+      const targetBlockIndex = target.blockId
         ? targetColumn.blocks.findIndex((block) => block.id === target.blockId)
         : targetColumn.blocks.length;
+      let targetIndex = target.blockId && target.position === "after" ? targetBlockIndex + 1 : targetBlockIndex;
 
       if (targetIndex < 0) {
         targetIndex = targetColumn.blocks.length;
       }
+
+      const [movedBlock] = sourceColumn.blocks.splice(sourceIndex, 1);
 
       if (sourceColumn === targetColumn && sourceIndex < targetIndex) {
         targetIndex -= 1;

@@ -11,7 +11,7 @@ import {
   Rows3,
   Trash2,
 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, useEffect, useRef, useState, type DragEvent, type ReactNode } from "react";
 import { createPage, normalizeHeadingLevel } from "../data/blankChecklist";
 import {
   applyDocumentHeader,
@@ -29,6 +29,7 @@ import {
   type ChecklistBlock,
   type ChecklistBlockKind,
   type ChecklistDocument,
+  type ChecklistDropPosition,
   type ChecklistMutator,
   type ChecklistPage,
   type ChecklistSelection,
@@ -259,6 +260,28 @@ function ColorSwatches(props: {
   );
 }
 
+function AddBlockToolbar(props: {
+  selectedBlock: ChecklistBlock | null;
+  addBlock: (kind: ChecklistBlockKind) => void;
+}) {
+  return (
+    <div className="add-block-toolbar" aria-label="Add block">
+      <div className="toolbar-title">
+        <span>Add Block</span>
+        <small>{props.selectedBlock ? "Adds below selected" : "Adds to column"}</small>
+      </div>
+      <div className="toolbar-actions">
+        {addBlockActions.map((action) => (
+          <button key={action.kind} type="button" className="tool-button" onClick={() => props.addBlock(action.kind)}>
+            {action.icon}
+            <span>{action.label}</span>
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 function getSelectedPage(checklist: ChecklistDocument, selection: ChecklistSelection): ChecklistPage {
   return checklist.pages.find((page) => page.id === selection.pageId) ?? checklist.pages[0];
 }
@@ -336,6 +359,11 @@ function replaceClassGroup(className: string, group: string[], nextClassName: st
 
 function activeClass(className: string, group: string[]): string {
   return classNames(className).find((candidate) => group.includes(candidate)) ?? "";
+}
+
+function getVerticalDropPosition(event: DragEvent<HTMLElement>): ChecklistDropPosition {
+  const rect = event.currentTarget.getBoundingClientRect();
+  return event.clientY < rect.top + rect.height / 2 ? "before" : "after";
 }
 
 export function EditorPanel({
@@ -467,8 +495,10 @@ export function EditorPanel({
   function addBlock(kind: ChecklistBlockKind) {
     const block = createBlock(kind);
     updateChecklist((draft) => {
-      const { pageIndex, columnIndex } = findSelectedIndexes(draft, selection);
-      draft.pages[pageIndex].columns[columnIndex].blocks.push(block);
+      const { pageIndex, columnIndex, blockIndex } = findSelectedIndexes(draft, selection);
+      const blocks = draft.pages[pageIndex].columns[columnIndex].blocks;
+      const insertIndex = blockIndex >= 0 ? blockIndex + 1 : blocks.length;
+      blocks.splice(insertIndex, 0, block);
     });
     setActiveTab("selected");
     onSelectionChange({ pageId: selectedPage.id, columnId: selectedColumn.id, blockId: block.id });
@@ -500,15 +530,13 @@ export function EditorPanel({
     });
   }
 
-  function reorderBlock(sourceBlockId: string, targetBlockId: string | null) {
+  function reorderBlock(sourceBlockId: string, targetBlockId: string | null, position: ChecklistDropPosition) {
     if (!sourceBlockId || sourceBlockId === targetBlockId) {
       return;
     }
 
     const sourceIndex = selectedColumn.blocks.findIndex((block) => block.id === sourceBlockId);
-    const targetIndex = targetBlockId
-      ? selectedColumn.blocks.findIndex((block) => block.id === targetBlockId)
-      : selectedColumn.blocks.length;
+    const targetIndex = targetBlockId ? selectedColumn.blocks.findIndex((block) => block.id === targetBlockId) : selectedColumn.blocks.length;
 
     if (sourceIndex < 0 || targetIndex < 0) {
       return;
@@ -518,38 +546,42 @@ export function EditorPanel({
       const { pageIndex, columnIndex } = findSelectedIndexes(draft, selection);
       const blocks = draft.pages[pageIndex].columns[columnIndex].blocks;
       const currentSourceIndex = blocks.findIndex((block) => block.id === sourceBlockId);
-      let currentTargetIndex = targetBlockId ? blocks.findIndex((block) => block.id === targetBlockId) : blocks.length;
+      const currentTargetIndex = targetBlockId ? blocks.findIndex((block) => block.id === targetBlockId) : blocks.length;
 
       if (currentSourceIndex < 0 || currentTargetIndex < 0) {
         return;
       }
 
       const [movedBlock] = blocks.splice(currentSourceIndex, 1);
+      let insertIndex = targetBlockId && position === "after" ? currentTargetIndex + 1 : currentTargetIndex;
 
-      if (currentSourceIndex < currentTargetIndex) {
-        currentTargetIndex -= 1;
+      if (currentSourceIndex < insertIndex) {
+        insertIndex -= 1;
       }
 
-      blocks.splice(currentTargetIndex, 0, movedBlock);
+      blocks.splice(insertIndex, 0, movedBlock);
     });
     onSelectionChange({ pageId: selectedPage.id, columnId: selectedColumn.id, blockId: sourceBlockId });
   }
 
   return (
     <aside ref={panelRef} className="editor-panel">
-      <div className="editor-tabs" role="tablist" aria-label="Editor sections">
-        {tabs.map((tab) => (
-          <button
-            key={tab.key}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === tab.key}
-            className={activeTab === tab.key ? "editor-tab editor-tab-active" : "editor-tab"}
-            onClick={() => setActiveTab(tab.key)}
-          >
-            {tab.label}
-          </button>
-        ))}
+      <div className="editor-sticky-tools">
+        <div className="editor-tabs" role="tablist" aria-label="Editor sections">
+          {tabs.map((tab) => (
+            <button
+              key={tab.key}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === tab.key}
+              className={activeTab === tab.key ? "editor-tab editor-tab-active" : "editor-tab"}
+              onClick={() => setActiveTab(tab.key)}
+            >
+              {tab.label}
+            </button>
+          ))}
+        </div>
+        <AddBlockToolbar selectedBlock={selectedBlock} addBlock={addBlock} />
       </div>
 
       <div className="editor-tab-body">
@@ -583,7 +615,6 @@ export function EditorPanel({
             selectedPage={selectedPage}
             selectedColumn={selectedColumn}
             selectedBlockId={selectedBlock?.id ?? null}
-            addBlock={addBlock}
             reorderBlock={reorderBlock}
             onSelectionChange={onSelectionChange}
           />
@@ -770,44 +801,40 @@ function BlocksTab(props: {
   selectedPage: ChecklistPage;
   selectedColumn: ChecklistPage["columns"][number];
   selectedBlockId: string | null;
-  addBlock: (kind: ChecklistBlockKind) => void;
-  reorderBlock: (sourceBlockId: string, targetBlockId: string | null) => void;
+  reorderBlock: (sourceBlockId: string, targetBlockId: string | null, position: ChecklistDropPosition) => void;
   onSelectionChange: (selection: ChecklistSelection) => void;
 }) {
+  const [dropTarget, setDropTarget] = useState<{ blockId: string | null; position: ChecklistDropPosition } | null>(null);
+
+  function isDropLine(blockId: string | null, position: ChecklistDropPosition): boolean {
+    return dropTarget?.blockId === blockId && dropTarget.position === position;
+  }
+
   return (
-    <>
-      <section className="editor-section editor-section-flat">
-        <h2>Add Block</h2>
-        <div className="add-block-grid">
-          {addBlockActions.map((action) => (
-            <button key={action.kind} type="button" className="tool-button" onClick={() => props.addBlock(action.kind)}>
-              {action.icon}
-              <span>{action.label}</span>
-            </button>
-          ))}
-        </div>
-      </section>
+    <section className="editor-section editor-section-flat">
+      <h2>Column Blocks</h2>
+      <div
+        className="block-list"
+        onDragOver={(event) => {
+          event.preventDefault();
+          event.dataTransfer.dropEffect = "move";
+          setDropTarget({ blockId: null, position: "after" });
+        }}
+        onDrop={(event) => {
+          const sourceBlockId = event.dataTransfer.getData("text/plain");
 
-      <section className="editor-section editor-section-flat">
-        <h2>Column Blocks</h2>
-        <div
-          className="block-list"
-          onDragOver={(event) => {
-            event.preventDefault();
-            event.dataTransfer.dropEffect = "move";
-          }}
-          onDrop={(event) => {
-            const sourceBlockId = event.dataTransfer.getData("text/plain");
+          if (sourceBlockId) {
+            props.reorderBlock(sourceBlockId, null, "after");
+          }
 
-            if (sourceBlockId) {
-              props.reorderBlock(sourceBlockId, null);
-            }
-          }}
-        >
-          {props.selectedColumn.blocks.length === 0 ? <div className="empty-state">No blocks in this column.</div> : null}
-          {props.selectedColumn.blocks.map((block) => (
+          setDropTarget(null);
+        }}
+      >
+        {props.selectedColumn.blocks.length === 0 ? <div className="empty-state">No blocks in this column.</div> : null}
+        {props.selectedColumn.blocks.map((block) => (
+          <Fragment key={block.id}>
+            {isDropLine(block.id, "before") ? <div className="block-drop-line" /> : null}
             <button
-              key={block.id}
               type="button"
               draggable
               className={block.id === props.selectedBlockId ? "block-row block-row-active" : "block-row"}
@@ -815,14 +842,19 @@ function BlocksTab(props: {
                 event.dataTransfer.effectAllowed = "move";
                 event.dataTransfer.setData("text/plain", block.id);
               }}
+              onDragEnd={() => setDropTarget(null)}
               onDragOver={(event) => {
                 event.preventDefault();
+                event.stopPropagation();
                 event.dataTransfer.dropEffect = "move";
+                setDropTarget({ blockId: block.id, position: getVerticalDropPosition(event) });
               }}
               onDrop={(event) => {
                 event.preventDefault();
                 event.stopPropagation();
-                props.reorderBlock(event.dataTransfer.getData("text/plain"), block.id);
+                const position = getVerticalDropPosition(event);
+                props.reorderBlock(event.dataTransfer.getData("text/plain"), block.id, position);
+                setDropTarget(null);
               }}
               onClick={() => props.onSelectionChange({ pageId: props.selectedPage.id, columnId: props.selectedColumn.id, blockId: block.id })}
             >
@@ -833,10 +865,12 @@ function BlocksTab(props: {
               <span className="block-row-text">{getBlockDisplayText(block)}</span>
               {block.hidden ? <span className="block-row-hidden">Hidden</span> : null}
             </button>
-          ))}
-        </div>
-      </section>
-    </>
+            {isDropLine(block.id, "after") ? <div className="block-drop-line" /> : null}
+          </Fragment>
+        ))}
+        {isDropLine(null, "after") ? <div className="block-drop-line" /> : null}
+      </div>
+    </section>
   );
 }
 

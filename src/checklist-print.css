@@ -402,6 +402,23 @@
   cursor: grabbing;
 }
 
+.preview-drop-before {
+  box-shadow: inset 0 3px 0 #0b6bcb;
+}
+
+.preview-drop-after {
+  box-shadow: inset 0 -3px 0 #0b6bcb;
+}
+
+.preview-column-drop-end::after {
+  content: "";
+  display: block;
+  height: 3px;
+  margin: 3px 0;
+  border-radius: 999px;
+  background: #0b6bcb;
+}
+
 .raw-fragment > table {
   width: 100%;
 }

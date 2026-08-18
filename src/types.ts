@@ -112,4 +112,10 @@ export interface ChecklistSelection {
   blockId: string | null;
 }
 
+export type ChecklistDropPosition = "before" | "after";
+
+export interface ChecklistDropTarget extends ChecklistSelection {
+  position: ChecklistDropPosition;
+}
+
 export type ChecklistMutator = (mutate: (draft: ChecklistDocument) => void) => void;
