@@ -1,5 +1,7 @@
 # Checklist Generator
 
+https://checklist.studenttechsupport.com/
+
 Node/Vite app for turning checklist data into printable aviation checklist pages.
 
 ## Commands
@@ -10,7 +12,21 @@ npm run dev
 npm run build
 ```
 
-The template importer runs before `dev` and `build`. It reads `../checklists/src` and writes generated template data into this app under `src/generated`.
+The template importer runs before `dev` and `build`. When the neighboring template repo is available, it reads `../checklists/src` and writes generated template data into this app under `src/generated`.
+
+## Cloudflare Pages
+
+Use these build settings:
+
+```txt
+Build command: npm run build
+Build output directory: dist
+Root directory: /
+```
+
+Cloudflare Pages only checks out this repository. It does not have the sibling `../checklists` repo that exists on the local machine, so the generated files in `src/generated` and the generated logo in `public/checklist-logo.png` must be committed. If `../checklists/src` is missing during deployment, the importer preserves the committed generated templates and embeds the committed logo.
+
+To refresh templates, run `npm run import:templates` locally with `checklist-generator` next to the `checklists` repo, then commit the updated `src/generated` files.
 
 ## Template Attribution
 

@@ -8,7 +8,8 @@ import { load } from "cheerio";
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const projectRoot = path.resolve(scriptDir, "..");
 const sourceRoot = path.resolve(projectRoot, "../checklists");
-const sourceDir = path.join(sourceRoot, "src");
+const configuredSourceDir = process.env.CHECKLIST_SOURCE_DIR;
+const sourceDir = configuredSourceDir ? path.resolve(projectRoot, configuredSourceDir) : path.join(sourceRoot, "src");
 const generatedDir = path.join(projectRoot, "src/generated");
 const templatesPath = path.join(generatedDir, "templates.json");
 const logoPath = path.join(projectRoot, "public/checklist-logo.png");
@@ -243,9 +244,20 @@ async function importTemplates() {
   await mkdir(generatedDir, { recursive: true });
 
   if (!existsSync(sourceDir)) {
-    await writeFile(templatesPath, "[]\n");
-    await writeFile(logoDataPath, 'export const logoDataUri = "";\n');
+    const logoDataUri = await buildLogoDataUri();
+
+    if (!existsSync(templatesPath)) {
+      await writeFile(templatesPath, "[]\n");
+    }
+
+    if (logoDataUri) {
+      await writeFile(logoDataPath, `export const logoDataUri = ${JSON.stringify(logoDataUri)};\n`);
+    } else if (!existsSync(logoDataPath)) {
+      await writeFile(logoDataPath, 'export const logoDataUri = "";\n');
+    }
+
     console.warn(`Checklist source directory not found: ${sourceDir}`);
+    console.warn("Using existing generated checklist templates. Run this script locally with the source repo available to refresh them.");
     return;
   }
 
